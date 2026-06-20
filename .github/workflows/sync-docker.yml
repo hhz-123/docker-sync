@@ -1,0 +1,60 @@
+name: Sync Docker Image to Aliyun ACR
+
+on:
+  # 允许在网页上手动触发，并提供输入框
+  workflow_dispatch:
+    inputs:
+      image_name:
+        description: 'Docker Hub 镜像名称 (例如: nginx 或 bitnami/redis)'
+        required: true
+        default: 'nginx'
+      image_tag:
+        description: '镜像 Tag (例如: latest, 1.24, 6.2)'
+        required: true
+        default: 'latest'
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 登录阿里云 ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ALIYUN_REGISTRY }}
+          username: ${{ secrets.ALIYUN_USERNAME }}
+          password: ${{ secrets.ALIYUN_PASSWORD }}
+
+      - name: 2. 拉取、重命名并推送镜像
+        run: |
+          # 获取网页输入的参数
+          SRC_IMAGE="${{ github.event.inputs.image_name }}"
+          SRC_TAG="${{ github.event.inputs.image_tag }}"
+          
+          # 处理官方镜像（如果不包含 /，自动补全 library/）
+          if [[ "$SRC_IMAGE" != *"/"* ]]; then
+            FULL_SRC_IMAGE="library/$SRC_IMAGE"
+          else
+            FULL_SRC_IMAGE="$SRC_IMAGE"
+          fi
+
+          echo "⬇️ 正在从 Docker Hub 拉取: $FULL_SRC_IMAGE:$SRC_TAG"
+          docker pull $FULL_SRC_IMAGE:$SRC_TAG
+          
+          # 处理目标镜像名：将 / 替换为 _ (因为阿里云仓库名不支持斜杠)
+          TARGET_REPO=$(echo "$SRC_IMAGE" | tr '/' '_')
+          
+          # 组合目标镜像完整路径
+          TARGET_IMAGE="${{ secrets.ALIYUN_REGISTRY }}/${{ secrets.ALIYUN_NAMESPACE }}/$TARGET_REPO:$SRC_TAG"
+          
+          echo "🏷️ 正在重新打 Tag: $TARGET_IMAGE"
+          docker tag $FULL_SRC_IMAGE:$SRC_TAG $TARGET_IMAGE
+          
+          echo "⬆️ 正在推送到阿里云 ACR..."
+          docker push $TARGET_IMAGE
+          
+          # 清理本地镜像
+          docker rmi $FULL_SRC_IMAGE:$SRC_TAG $TARGET_IMAGE
+          
+          echo "✅ 同步成功！"
+          echo "👉 请在国内服务器使用以下命令拉取："
+          echo "docker pull $TARGET_IMAGE"
